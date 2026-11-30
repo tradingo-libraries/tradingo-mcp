@@ -10,7 +10,7 @@ dependencies = [
     "mcp[cli]>=1.0,<2",
     "httpx>=0.27",
     "feedparser>=6.0",
-    "arcticdb>=4.0",
+    "arcticdb>=7.0",
     "pandas>=3.1",
     "numpy>=1.26",
     "pyyaml>=6.0",
@@ -60,14 +60,14 @@ ignore_missing_imports = true
 
 
 [tool.uv]
-# arcticdb (<=6.28.3) still declares pandas<3 although it works with pandas 3;
+# arcticdb (<=7.1.1) still declares pandas<3 although it works with pandas 3;
 # override until upstream lifts the cap (overrides only apply to this lock).
 override-dependencies = ["pandas>=3.1"]
 
 [tool.uv.sources]
-tradingo = { git = "git+ssh://git@github.com/tradingo-libraries/tradingo.git", branch = "pandas3" }
+tradingo = { git = "git+ssh://git@github.com/tradingo-libraries/tradingo.git", branch = "feature/in-memory" }
 # tradingo-quant = { index = "tradingo-libs" }
-tradingo-quant = { git = "git+ssh://git@github.com/tradingo-libraries/tradingo-quant.git", branch = "pandas3" }
+tradingo-quant = { git = "git+ssh://git@github.com/tradingo-libraries/tradingo-quant.git", branch = "fx-stat-arb" }
 # tradingo-quant = { path = "../tradingo-quant/", editable = true }
 research-catalog = { git = "git+ssh://git@github.com/tradingo-libraries/research-catalog.git", branch = "main" }
 trading-ig = { git = "https://github.com/ig-python/trading-ig.git" }
