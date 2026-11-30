@@ -10,8 +10,8 @@ dependencies = [
     "mcp[cli]>=1.0,<2",
     "httpx>=0.27",
     "feedparser>=6.0",
-    "arcticdb>=4.0",
-    "pandas<3",
+    "arcticdb>=7.0",
+    "pandas>=3.1",
     "numpy>=1.26",
     "pyyaml>=6.0",
     "jinja2>=3.0",
@@ -58,6 +58,12 @@ module = [
 ]
 ignore_missing_imports = true
 
+
+[tool.uv]
+# arcticdb (<=7.1.1) still declares pandas<3 although it works with pandas 3;
+# override until upstream lifts the cap (overrides only apply to this lock).
+override-dependencies = ["pandas>=3.1"]
+
 [tool.uv.sources]
 tradingo = { git = "git+ssh://git@github.com/tradingo-libraries/tradingo.git", branch = "feature/in-memory" }
 # tradingo-quant = { index = "tradingo-libs" }
@@ -71,7 +77,7 @@ dev = [
     "black",
     "isort",
     "mypy>=1.15.0",
-    "pandas-stubs",
+    "pandas-stubs>=3.1.0.261029",
     "pytest>=8.0",
     "pre-commit>=4.0",
     "opentelemetry-sdk>=1.27",
