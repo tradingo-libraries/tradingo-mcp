@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import os
@@ -18,14 +19,16 @@ from tradingo_mcp import (
     config_io,
     dag_io,
     exec_python,
+    jobs,
     news,
     notifications,
     research_bank,
     results,
     risk,
+    run_space,
     runner,
 )
-from tradingo_mcp.telemetry import traced_tool
+from tradingo_mcp.telemetry import span, traced_tool
 
 MAX_BYTES = int(os.environ.get("TP_MCP_MAX_BYTES", str(2 * 1024 * 1024)))
 
@@ -58,7 +61,36 @@ mcp = FastMCP(
         platform. You author Tradingo *task-graph* configs. 
         Your output is a backtested config that a human can review and promote.
 
-        RESEARCH LOOP
+        RUNNING JOBS (the way to run anything)
+        submit_dag_run(run_name, ...) sends a tradingo DAG config to the tradingo-worker Celery
+        workers. Any function the workers can import may be used. Write ordinary symbol names,
+        exactly as production configs do, and never a "research." prefix: the server writes every
+        output to research.<run_name>.<symbol> (same library), and an input reads your run's copy
+        when this config or an earlier job of the run produces it, the original symbol otherwise.
+        - To vary an existing strategy: list_strategy_configs / read_strategy_config, then
+          submit_dag_run(run_name, base_config="x.yaml", variables={...}, overrides={task:
+          {"params": {...}}}, tasks=[...]). Missing Jinja variables are reported by name.
+        - Or send your own YAML in config_yaml. It may be just a few tasks of a larger graph.
+        - Use validate_only=true first to see the tasks, the symbols that will be written and
+          where each input comes from; read the warnings.
+        - tasks + with_deps pick a sub-DAG. batch_interval + batch_mode (stepped | task |
+          deps-first) slice start_date..end_date into steps. start_date/end_date also limit what
+          every task reads, so leave them out to use full history (then pass data_interval_end
+          in variables if the config needs it).
+        - force_rerun=false skips steps that already succeeded in this run with the same config
+          and inputs: use it to resume after a failure.
+        - Within one job dependencies (depends_on) are ordered for you. Across jobs the order is
+          yours: wait for a job to succeed before submitting one that reads its outputs. Jobs
+          that don't depend on each other can run side by side.
+        Then: get_dag_run(job_id, wait_seconds=60) until it isn't "running"; list_run_symbols /
+        read_run_symbol (or the arcticdb server, filtering symbols by "^research.<run_name>.")
+        for results; get_metrics(run_id) reads backtest/research.<run_id>.portfolio, so for an
+        output backtest/<x>.portfolio pass run_id="<run_name>.<x>". delete_run cleans up.
+        Use a new run_name per variant you want to keep and compare.
+        Order-placing functions (tradingo.engine.*) are refused; sampling tasks do call the data
+        vendors and use their rate limits, so read stored prices instead where you can.
+
+        RESEARCH LOOP (templates)
         1. news.fetch / news.calendar      → form a thesis
         2. data.list_universes             → see what instrument universes exist
         3. data.describe_symbol(...)       → confirm data availability for the window
@@ -66,10 +98,10 @@ mcp = FastMCP(
         5. config.render_template(...)     → returns (run_id, yaml). The
                                              yaml is already namespaced; you
                                              only need to edit `params`.
-        6. config.write_config(run_id, yaml) → validates + writes under research_configs/
-        7. run.execute(run_id, ...)        → dispatches to Celery (the cluster)
-        8. results.get_metrics(run_id)     → Sharpe, drawdown, hit rate, turnover
-        9. iterate; results.compare(run_ids) when you have multiple
+        6. submit_dag_run(run_id, config_yaml=yaml, ...) → runs it on the cluster
+        7. results.get_metrics(run_id)     → Sharpe, drawdown, hit rate, turnover
+        8. iterate; results.compare(run_ids) when you have multiple
+        (write_research_config + execute + get_run_status is the older single-task path.)
 
         SCHEDULING (sampling jobs and signal configs)
         write_dag(dag_id, config_yaml, schedule, variables, params) turns a tradingo config
@@ -489,6 +521,157 @@ def list_runs(config_name: str | None = None, limit: int = 20) -> list[dict]:
 def get_run_status(run_id: str) -> dict:
     """Get status of a run from its manifest."""
     return runner.get_run_status(run_id)
+
+
+# ---------------------------------------------------------------------------
+# DAG run tools: in-memory DAGs on the tradingo Celery workers
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+@_capped
+def submit_dag_run(
+    run_name: str,
+    config_yaml: str | None = None,
+    base_config: str | None = None,
+    variables: dict | None = None,
+    overrides: dict | None = None,
+    tasks: list[str] | None = None,
+    with_deps: bool | int = True,
+    skip_deps: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    batch_interval: str | None = None,
+    batch_mode: str = "stepped",
+    force_rerun: bool = True,
+    clean: bool = False,
+    read_from_source: list[str] | None = None,
+    validate_only: bool = False,
+) -> dict:
+    """Execute a tradingo DAG config on the Celery workers, inside research.<run_name>.
+
+    Returns at once with {job_id, tasks, outputs, inputs, warnings}; follow with get_dag_run.
+
+    run_name: your name for the research namespace (letters, digits, _ -). Jobs with the same
+    name share symbols.
+    config_yaml OR base_config (a file from list_strategy_configs): tradingo task config.
+    Each task: {function, depends_on, symbols_in, symbols_out, params, publish_args}; stages
+    and include: work. Use plain symbol names; the server adds the research prefix.
+    variables: Jinja variables. data_interval_start/end default to start_date/end_date;
+    production configs expect both (Airflow supplies them), so pass them when omitting dates.
+    overrides: {task_name: {...}} deep-merged into tasks, e.g. {"signals.x": {"params":
+    {"long_vol": 24}}}. null removes a key.
+    tasks: run only these (default: all). with_deps: true, false, or a depth (applies to tasks).
+    skip_deps: regex of dependency names not to follow.
+    start_date/end_date: time window given to every task (limits reads); omit for full history.
+    batch_interval: e.g. "1month", "5days", "1hour"; needs both dates. batch_mode: stepped
+    (all tasks interval by interval), task (each task over all intervals, then the next),
+    deps-first (dependencies over the whole window, then the requested tasks interval by interval).
+    force_rerun: false skips steps already done in this run with identical config and inputs.
+    clean: delete each output before its first write.
+    read_from_source: ["library/symbol"] inputs to read unprefixed even though the run writes them.
+    validate_only: plan and report, execute nothing.
+    """
+    return jobs.submit(
+        run_name,
+        config_yaml=config_yaml,
+        base_config=base_config,
+        variables=variables,
+        overrides=overrides,
+        tasks=tasks,
+        with_deps=with_deps,
+        skip_deps=skip_deps,
+        start_date=start_date,
+        end_date=end_date,
+        batch_interval=batch_interval,
+        batch_mode=batch_mode,
+        force_rerun=force_rerun,
+        clean=clean,
+        read_from_source=read_from_source,
+        validate_only=validate_only,
+    )
+
+
+MAX_WAIT_SECONDS = 120
+
+
+@_register_tool()
+async def get_dag_run(
+    job_id: str, wait_seconds: int = 0, include_steps: bool = False
+) -> dict:
+    """Status of a submitted DAG run: running | success | failed | stopped | interrupted,
+    with step counts per task, running steps, and errors with worker tracebacks.
+
+    wait_seconds (max 120): wait for the job to finish before answering.
+    include_steps: list every (task, window) step.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + min(max(wait_seconds, 0), MAX_WAIT_SECONDS)
+    with span("mcp.tool get_dag_run", **{"rpc.system": "mcp"}):
+        while jobs.is_active(job_id) and loop.time() < deadline:
+            await asyncio.sleep(0.5)
+        result: dict = _capped(jobs.get)(job_id, include_steps=include_steps)
+    return result
+
+
+@mcp.tool()
+@_capped
+def list_dag_runs(run_name: str | None = None, limit: int = 20) -> list[dict]:
+    """Submitted DAG runs, newest first."""
+    return jobs.list_jobs(run_name=run_name, limit=limit)
+
+
+@mcp.tool()
+@_capped
+def stop_dag_run(job_id: str) -> dict:
+    """Revoke a DAG run's in-flight tasks and dispatch nothing further."""
+    return jobs.stop(job_id)
+
+
+@mcp.tool()
+@_capped
+def list_run_symbols(run_name: str, regex: str = "") -> dict:
+    """Every (library, symbol) a research run has written, with the job and task that
+    declared it, plus declared outputs that don't exist (yet)."""
+    return jobs.list_run_symbols(run_name, regex=regex)
+
+
+@mcp.tool()
+@_capped
+def read_run_symbol(
+    run_name: str,
+    library: str,
+    symbol: str,
+    start: str | None = None,
+    end: str | None = None,
+    columns: list[str] | None = None,
+    tail: int = 100,
+) -> dict:
+    """Last `tail` rows of a run's symbol; `symbol` with or without the research prefix."""
+    return jobs.read_run_symbol(
+        run_name, library, symbol, start=start, end=end, columns=columns, tail=tail
+    )
+
+
+@mcp.tool()
+@_capped
+def delete_run(run_name: str) -> dict:
+    """Delete all symbols under research.<run_name>. and the run's job records."""
+    return jobs.delete_run(run_name)
+
+
+@mcp.tool()
+@_capped
+def list_strategy_configs() -> list[str]:
+    """Strategy configs and resource files usable as base_config / include."""
+    return run_space.list_strategy_configs()
+
+
+@mcp.tool()
+@_capped
+def read_strategy_config(name: str) -> str:
+    """The unrendered text of a strategy config or resource file."""
+    return run_space.read_strategy_config(name)
 
 
 # ---------------------------------------------------------------------------
