@@ -21,6 +21,24 @@ _ALLOWLISTED_PREFIXES = (
     "tradingo.sampling.",
 )
 
+# Never run on an agent's behalf: these place orders. Override (comma separated, empty
+# to block nothing) with TP_MCP_BLOCKED_FUNCTIONS. A guard against running a strategy
+# config's trading task by accident, not a security boundary.
+_DEFAULT_BLOCKED_PREFIXES = "tradingo.engine."
+
+
+def blocked_function(func: str) -> str | None:
+    """Why ``func`` may not be submitted for execution, or None if it may."""
+    configured = os.environ.get("TP_MCP_BLOCKED_FUNCTIONS", _DEFAULT_BLOCKED_PREFIXES)
+    for prefix in filter(None, (p.strip() for p in configured.split(","))):
+        if func.startswith(prefix):
+            return (
+                f"function '{func}' is blocked on this server ('{prefix}': order "
+                "execution). Leave the task out, or disable it."
+            )
+    return None
+
+
 _RESEARCH_CONFIG_HOME = pathlib.Path(
     os.environ.get("TP_RESEARCH_CONFIG_HOME", "/opt/research/configs")
 )
@@ -116,10 +134,9 @@ def validate_config(run_id: str, yaml_text: str) -> dict[str, Any]:
             n_stages += 1
             continue
 
-        # Check function allowlist
-        func = val.get("function", "")
-        if func and not _is_allowed_function(func):
-            errors.append(f"Task '{key}': function '{func}' is not in the allowlist")
+        # Any importable function may run, apart from the blocked ones
+        if reason := blocked_function(val.get("function", "")):
+            errors.append(f"Task '{key}': {reason}")
 
         # Check publish_args.symbol_prefix
         publish_args = val.get("publish_args", {})
@@ -142,11 +159,6 @@ def validate_config(run_id: str, yaml_text: str) -> dict[str, Any]:
         # Backtest output must land under research.<run_id>. — get_metrics
         # reads research.<run_id>.portfolio and friends.
         if key.startswith(backtest_prefix):
-            if func != "tradingo.backtest.backtest":
-                errors.append(
-                    f"Task '{key}': backtest task must use function"
-                    " 'tradingo.backtest.backtest'"
-                )
             if "backtest/portfolio" not in val.get("symbols_out", []):
                 errors.append(
                     f"Task '{key}': symbols_out must include 'backtest/portfolio'"

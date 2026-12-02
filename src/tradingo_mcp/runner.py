@@ -65,7 +65,8 @@ def execute(
         "--end-date",
         end_date,
         "--with-deps",
-        "1" if with_deps else "0",
+        # "1" would be a depth of one level, not "yes"
+        "true" if with_deps else "false",
         "--executor",
         executor,
     ]

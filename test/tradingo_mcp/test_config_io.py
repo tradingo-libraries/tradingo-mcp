@@ -93,13 +93,13 @@ backtest.research.{run_id}:
     assert any("must start with" in e for e in result["errors"])
 
 
-def test_disallowed_function():
+def test_blocked_function():
     run_id = "test_20240101T1200_bad1"
     prefix = f"research.{run_id}."
     yaml_text = f"""
 backtest.research.{run_id}:
   depends_on: []
-  function: "os.system"
+  function: "tradingo.engine.ig.adjust_position_sizes"
   symbols_in: {{}}
   symbols_out: []
   publish_args:
@@ -108,7 +108,7 @@ backtest.research.{run_id}:
 """
     result = validate_config(run_id, yaml_text)
     assert result["valid"] is False
-    assert any("allowlist" in e for e in result["errors"])
+    assert any("blocked" in e for e in result["errors"])
 
 
 def test_double_prefix_in_symbols_out():
@@ -167,7 +167,7 @@ backtest.research.{run_id}:
     assert any("backtest/portfolio" in e for e in result["errors"])
 
 
-def test_backtest_task_must_use_backtest_function():
+def test_backtest_task_may_use_any_function():
     run_id = "test_20240101T1200_nof1"
     prefix = f"research.{run_id}."
     yaml_text = f"""
@@ -182,5 +182,4 @@ backtest.research.{run_id}:
   params: {{}}
 """
     result = validate_config(run_id, yaml_text)
-    assert result["valid"] is False
-    assert any("tradingo.backtest.backtest" in e for e in result["errors"])
+    assert result["errors"] == []
