@@ -3120,8 +3120,8 @@ wheels = [
 
 [[package]]
 name = "tradingo"
-version = "0.2.3.dev511+g6643417e6"
-source = { git = "ssh://git@github.com/tradingo-libraries/tradingo.git?branch=feature%2Fin-memory#6643417e6553297120a195a1601f76e720b22877" }
+version = "0.2.3.dev524+g2797cd480"
+source = { git = "ssh://git@github.com/tradingo-libraries/tradingo.git?branch=feature%2Fin-memory#2797cd480872aeba7c24a257f25a2e3dbb323103" }
 dependencies = [
     { name = "arcticdb", extra = ["arrow"] },
     { name = "dukascopy-python" },
@@ -3351,8 +3351,8 @@ name = "uvicorn"
 version = "0.53.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "click" },
-    { name = "h11" },
+    { name = "click", marker = "sys_platform != 'emscripten'" },
+    { name = "h11", marker = "sys_platform != 'emscripten'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/5d/ad/04bbb797c84fc1f26cb171f7394716f4865ffb8d8c5e1eef42565c2dfa6b/uvicorn-0.53.0.tar.gz", hash = "sha256:a9356f0cb89b3b8621529c5d5eebd69bfe154f4c3f68b4cf2de47e45fa855c2e", size = 110881, upload-time = "2026-09-14T07:44:23.815Z" }
 wheels = [
