@@ -7,8 +7,10 @@ import functools
 import json
 import os
 import textwrap
+from collections.abc import Callable
 from typing import Any
 
+import anyio.to_thread
 import arcticdb as adb
 from mcp.server import FastMCP
 from research_catalog import tools as literature
@@ -119,13 +121,33 @@ mcp = FastMCP(
 # ---------------------------------------------------------------------------
 
 
+def _off_loop(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run a synchronous tool in a worker thread.
+
+    FastMCP calls synchronous tools on the event loop, where one slow call stops the
+    server answering anything: other sessions, and agent healthchecks.
+    """
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+
+    return wrapper
+
+
 # Every tool call becomes an ``mcp.tool <name>`` span (no-op without OpenTelemetry).
 _register_tool = mcp.tool
 
 
 def _traced_tool(*targs: Any, **tkwargs: Any) -> Any:
     register = _register_tool(*targs, **tkwargs)
-    return lambda fn: register(traced_tool(fn))
+
+    def decorate(fn: Callable[..., Any]) -> Callable[..., Any]:
+        traced = traced_tool(fn)
+        register(_off_loop(traced))
+        return traced  # the module attribute stays directly callable
+
+    return decorate
 
 
 mcp.tool = _traced_tool  # type: ignore[method-assign,assignment]

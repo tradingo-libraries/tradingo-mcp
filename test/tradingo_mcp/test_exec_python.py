@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import time
 
 import arcticdb as adb
 import pandas as pd
@@ -11,22 +11,17 @@ import pytest
 from tradingo_mcp import exec_python
 
 
-@pytest.fixture()
-def mem_arctic():
-    ac = adb.Arctic("mem://")
-    lib = ac.create_library("prices")
+@pytest.fixture(autouse=True)
+def lmdb_arctic(tmp_path, monkeypatch):
+    """Snippets run in a subprocess, so they reach the test store through the environment."""
+    uri = f"lmdb://{tmp_path}/arctic"
+    lib = adb.Arctic(uri).create_library("prices")
     df = pd.DataFrame(
         {"A": [1.0, 2.0, 3.0]},
         index=pd.date_range("2024-01-01", periods=3, tz="UTC"),
     )
     lib.write("test.close", df)
-    return ac
-
-
-@pytest.fixture(autouse=True)
-def patch_arctic(mem_arctic):
-    with patch("tradingo_mcp.arctic.arctic_client", return_value=mem_arctic):
-        yield
+    monkeypatch.setenv("TP_ARCTIC_URI", uri)
 
 
 # ---------------------------------------------------------------------------
@@ -123,3 +118,16 @@ def test_timeout():
     result = exec_python.run_script("import time; time.sleep(10)", timeout=1)
     assert "error" in result
     assert "timed out" in result["error"]
+
+
+def test_timeout_kills_the_script(tmp_path):
+    marker = tmp_path / "survived"
+    code = f"import time, pathlib; time.sleep(4); pathlib.Path({str(marker)!r}).touch()"
+    exec_python.run_script(code, timeout=1)
+    time.sleep(5)
+    assert not marker.exists()
+
+
+def test_dead_process_reported():
+    result = exec_python.run_script("import os; os._exit(3)")
+    assert "exit code 3" in result["error"]
